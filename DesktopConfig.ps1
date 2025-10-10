@@ -2,35 +2,46 @@
 
 <#
 .SYNOPSIS
-    Automatically configure Windows desktop environment for corporate users.
-    
+    Automatically configure and maintain a standardized Windows desktop environment for corporate users.
+
 .DESCRIPTION
-    Configures wallpaper, lock screen, screensaver, Chrome as default browser,
-    Outlook as default email client, and taskbar pins for corporate environment.
-    
+    This script applies and enforces desktop configuration settings for all users.
+    It configures wallpaper, lock screen, and screensaver images, sets Chrome as the default browser,
+    Outlook as the default mail client, and pins required applications to the taskbar.
+    The configuration is re-applied at every user logon to ensure consistency even if users modify settings.
+    All image assets are deployed locally with the installer and referenced from fixed paths.
+    Optionally, a company homepage can be set as the default startup page in Google Chrome.
+
 .PARAMETER Install
-    Used during installation to create scheduled task (REQUIRES ADMIN)
-    
+    Used during one-time installation to copy required assets, create scheduled task,
+    and register the script to run automatically at every logon (requires Administrator rights).
+
 .PARAMETER Configure
-    Used during execution to apply desktop settings (NO ADMIN NEEDED)
-    
+    Used during automatic execution at user logon to apply and enforce all desktop settings
+    (runs without Administrator rights).
+
 .PARAMETER LogPath
-    Where to write log files. Default: $env:TEMP\DesktopConfig.log
-    
+    Specifies the location of the log file for configuration actions, results, and errors.
+    Default: $env:TEMP\DesktopConfig.log
+
 .EXAMPLE
     .\DesktopConfig.ps1 -Install
-    Installs the scheduled task (run once as admin)
-    
+    Performs one-time installation, copies wallpaper/lock screen/screensaver assets to C:\Scripts,
+    and registers the scheduled task to run on every user logon.
+
 .EXAMPLE
     .\DesktopConfig.ps1 -Configure
-    Applies configuration (automatically run at logon)
-    
+    Applies desktop configuration during logon. Ensures wallpaper, lock screen, and taskbar
+    remain consistent with company standards.
+
 .NOTES
-    Version: 2 - Enhanced registry logging and tracking
-    Compatible: Windows 10 Pro, Windows 11 Pro
-    Installation: Requires admin rights (one-time)
-    Execution: Standard users (NO admin rights required)
+    Version: 3 - Added Chrome homepage option, persistent wallpaper/lock screen enforcement,
+              and asset deployment to local Scripts folder.
+    Compatibility: Windows 10 Pro, Windows 11 Pro
+    Installation: Requires Administrator rights (once only)
+    Execution: Runs for all standard users (no elevation required)
 #>
+
 
 [CmdletBinding()]
 param(
@@ -44,15 +55,13 @@ param(
 # =============================================================================
 
 $Config = @{
-    # IMAGE FILE LOCATIONS
-    WallpaperPath = "C:\Ken\wallpaper\wallpaper.jpg"
-    LockScreenPath = "C:\Ken\wallpaper\lockscreen.jpg"
-    ScreensaverPath = "C:\Ken\wallpaper\screensaver.jpg"
+
+    # Default Website
+    ChromeHomepage = "https://www.google.com"  # ← Your company website
     
     # SCREENSAVER SETTINGS
     ScreensaverTimeout = 600
-    ScreensaverPasswordRequired = $true
-    
+
     # APPLICATION PATHS
     ChromePath = "${env:ProgramFiles}\Google\Chrome\Application\chrome.exe"
     OutlookPath = "${env:ProgramFiles}\Microsoft Office\root\Office16\OUTLOOK.EXE"
@@ -62,6 +71,11 @@ $Config = @{
     
     # WEB APPLICATION URLS
     PlannerUrl = "https://planner.microsoft.com"
+
+    # IMAGE FILE LOCATIONS
+    WallpaperPath = "C:\Scripts\Images\wallpaper.jpg"
+    LockScreenPath = "C:\Scripts\Images\lockscreen.jpg"
+    ScreensaverPath = "C:\Scripts\Images\"
     
     # SYSTEM SETTINGS
     TaskName = "DesktopConfiguration"
@@ -675,7 +689,7 @@ function Set-DefaultBrowserFileAssociations {
             return $false
         }
         
-        Write-Log "Configuring Chrome file associations (.htm, .html)..." "INFO"
+        Write-Log "Configuring Chrome file associations (.htm, .html, pdf)..." "INFO"
         Write-Log "This will modify registry keys for file extensions" "INFO"
         
         $UserProfiles = Get-UserHives -Type "All"
@@ -1018,7 +1032,6 @@ PINLISTXML
 
 function Disable-UserChoiceProtection {
     Write-Log "Disabling User Choice Protection Driver..." "INFO"
-    Write-Log "NOTE: UCPD changes require SYSTEM RESTART to take effect" "WARNING"
     
     try {
         Write-Log "  Modifying UCPD service registry..." "INFO"
@@ -1044,33 +1057,6 @@ function Disable-UserChoiceProtection {
     }
 }
 
-function Enable-UserChoiceProtection {
-    Write-Log "Enabling User Choice Protection Driver..." "INFO"
-    Write-Log "NOTE: UCPD changes require SYSTEM RESTART to take effect" "WARNING"
-    
-    try {
-        Write-Log "  Modifying UCPD service registry..." "INFO"
-        $ucpdServicePath = "HKLM:\SYSTEM\CurrentControlSet\Services\UCPD"
-        
-        $oldStartValue = (Get-ItemProperty -Path $ucpdServicePath -Name "Start" -ErrorAction SilentlyContinue).Start
-        Set-Service -Name UCPD -StartupType Automatic
-        
-        Write-RegistryChangeLog -Action "MODIFIED" -Path $ucpdServicePath -Name "Start" -OldValue $oldStartValue -NewValue "1" -Type "DWord"
-        Write-Log "  UCPD service enabled successfully" "SUCCESS"
-        
-        Write-Log "  Enabling UCPD velocity scheduled task..." "INFO"
-        Enable-ScheduledTask -TaskName "\Microsoft\Windows\AppxDeploymentClient\UCPD velocity" -ErrorAction Stop
-        Write-Log "  UCPD velocity scheduled task enabled successfully" "SUCCESS"
-        Write-Log "  NOTE: Task changes stored in Task Scheduler database, not registry" "INFO"
-        
-        Write-Log "User Choice Protection Driver has been enabled successfully!" "SUCCESS"
-        Write-Log "⚠️  CRITICAL: Computer MUST be restarted for UCPD changes to take effect" "WARNING"
-        return $true
-    } catch {
-        Write-Log "Failed to Enabled User Choice Protection: $($_.Exception.Message)" "ERROR"
-        return $false
-    }
-}
 
 function Install-LogonTask {
     try {
@@ -1087,7 +1073,6 @@ function Install-LogonTask {
         
         Write-Log "Logon task installed successfully for all users" "SUCCESS"
         Write-Log "Task Name: $($Config.TaskName)" "INFO"
-        Write-Log "Trigger: At Logon (All Users)" "INFO"
         Write-Log "Script Path: $($Config.ScriptPath)" "INFO"
         return $true
     } catch {
@@ -1096,31 +1081,118 @@ function Install-LogonTask {
     return $false
 }
 
-# =============================================================================
-# IDEMPOTENCY FUNCTIONS
-# =============================================================================
 
-function Test-ConfigurationApplied {
-    $markerPath = "$env:APPDATA\DesktopConfigApplied.marker"
-    $currentVersion = "2.2"
+function Set-ChromeDefaultPage {
+    param(
+        [string]$DefaultPage 
+    )
     
-    if (Test-Path $markerPath) {
-        $existingVersion = Get-Content $markerPath -ErrorAction SilentlyContinue
-        if ($existingVersion -eq $currentVersion) {
-            Write-Log "Configuration marker found: Version $currentVersion already applied" "INFO"
-            return $true
-        } else {
-            Write-Log "Configuration marker found but version mismatch: $existingVersion != $currentVersion" "INFO"
+    try {
+        Write-Log "Configuring Chrome default page across all shortcuts: $DefaultPage" "INFO"
+        
+        # Check if Chrome is installed
+        $chromePath = "${env:ProgramFiles}\Google\Chrome\Application\chrome.exe"
+        if (!(Test-Path $chromePath)) {
+            $chromePath = "${env:ProgramFiles(x86)}\Google\Chrome\Application\chrome.exe"
+            if (!(Test-Path $chromePath)) {
+                Write-Log "Chrome is not installed in the system" "ERROR"
+                return $false
+            }
         }
+        
+        Write-Log "Chrome found at: $chromePath" "SUCCESS"
+        
+        # Define all Chrome shortcut locations
+        $shortcutLocations = @(
+            # Current User Desktop
+            @{
+                Path = [Environment]::GetFolderPath("Desktop")
+                Name = "Google Chrome.lnk"
+                Description = "User Desktop"
+            },
+            # Current User Start Menu
+            @{
+                Path = [Environment]::GetFolderPath("StartMenu") + "\Programs"
+                Name = "Google Chrome.lnk"
+                Description = "User Start Menu"
+            },
+            # Common Start Menu (All Users)
+            @{
+                Path = [Environment]::GetFolderPath("CommonStartMenu") + "\Programs"
+                Name = "Google Chrome.lnk"
+                Description = "All Users Start Menu"
+            },
+            # Taskbar Pinned Items
+            @{
+                Path = "$env:APPDATA\Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar"
+                Name = "Google Chrome.lnk"
+                Description = "Taskbar"
+            },
+            # Start Menu Pinned Items
+            @{
+                Path = "$env:APPDATA\Microsoft\Internet Explorer\Quick Launch\User Pinned\StartMenu"
+                Name = "Google Chrome.lnk"
+                Description = "Pinned Start Menu"
+            },
+            # Quick Launch
+            @{
+                Path = "$env:APPDATA\Microsoft\Internet Explorer\Quick Launch"
+                Name = "Google Chrome.lnk"
+                Description = "Quick Launch"
+            }
+        )
+        
+        $WshShell = New-Object -ComObject WScript.Shell
+        $modifiedCount = 0
+        
+        foreach ($location in $shortcutLocations) {
+            $fullPath = Join-Path $location.Path $location.Name
+            
+            # Check if directory exists
+            if (!(Test-Path $location.Path)) {
+                Write-Log "Location does not exist: $($location.Description) - $($location.Path)" "INFO"
+                continue
+            }
+            if (Test-Path $fullPath){
+                
+                try {
+                    # Create or modify the shortcut
+                    $Shortcut = $WshShell.CreateShortcut($fullPath)
+                    $Shortcut.TargetPath = $chromePath
+                    $Shortcut.Arguments = $DefaultPage
+                    $Shortcut.Description = "Google Chrome - Opens to $DefaultPage"
+                    $Shortcut.WindowStyle = 1  # Normal window
+                    $Shortcut.WorkingDirectory = Split-Path $chromePath
+                    
+                    # Set icon to Chrome's icon
+                    $Shortcut.IconLocation = "$chromePath,0"
+                    
+                    $Shortcut.Save()
+                    
+                    # Verify the shortcut was created/modified
+                    if (Test-Path $fullPath) {
+                        $verifyShortcut = $WshShell.CreateShortcut($fullPath)
+                        Write-Log "  Target: $($verifyShortcut.TargetPath)" "DEBUG"
+                        Write-Log "  Arguments: $($verifyShortcut.Arguments)" "DEBUG"
+                    }
+                }
+                catch {
+                    Write-Log "Failed to create/modify shortcut at $($location.Description): $($_.Exception.Message)" "WARNING"
+                }
+            }
+        }
+        
+        # Clean up COM object
+        [System.Runtime.Interopservices.Marshal]::ReleaseComObject($WshShell) | Out-Null
+        
+        Write-Log "Modified $modifiedCount Chrome shortcuts with default page: $DefaultPage" "SUCCESS"
+        
+        return $true
     }
-    return $false
-}
-
-function Set-ConfigurationMarker {
-    $markerPath = "$env:APPDATA\DesktopConfigApplied.marker"
-    $currentVersion = "2.2"
-    Set-Content -Path $markerPath -Value $currentVersion -Force
-    Write-Log "Configuration marker created: $markerPath (Version: $currentVersion)" "SUCCESS"
+    catch {
+        Write-Log "Failed to configure Chrome shortcuts: $($_.Exception.Message)" "ERROR"
+        return $false
+    }
 }
 
 # =============================================================================
@@ -1129,14 +1201,9 @@ function Set-ConfigurationMarker {
 
 function Invoke-DesktopConfiguration {
     Write-Log "======================================" "INFO"
-    Write-Log "Starting desktop configuration v2.2..." "INFO"
+    Write-Log "Starting desktop configuration..." "INFO"
     Write-Log "======================================" "INFO"
     $startTime = Get-Date
-    
-    if (Test-ConfigurationApplied) {
-        Write-Log "Configuration already applied and up to date - skipping" "INFO"
-        return
-    }
     
     $results = @()
     
@@ -1173,11 +1240,10 @@ function Invoke-DesktopConfiguration {
     $results += Set-TaskbarPins
     
     Write-Log "" "INFO"
-    Set-ConfigurationMarker
+    Write-Log "--- STEP 9: Configure Chrome Homepage ---" "INFO"
+    $results += Set-ChromeDefaultPage -DefaultPage $Config.ChromeHomepage
     
-    Start-Sleep -Seconds 3
-    Enable-UserChoiceProtection
-    
+
     $endTime = Get-Date
     $duration = ($endTime - $startTime).TotalSeconds
     $successCount = ($results | Where-Object {$_ -eq $true}).Count
